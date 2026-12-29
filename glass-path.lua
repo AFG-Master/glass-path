@@ -11,11 +11,11 @@ local me = Players.LocalPlayer
 local world = workspace:WaitForChild("Game")
 local alive, links = true, {}
 
-local on = { path = true, solid = false, rope = true, farm = false, grab = true, fling = true, jail = true, prize = true, afk = true, pads = false, aura = false, blocks = false, rainbow = false }
+local on = { path = true, solid = false, rope = true, farm = false, grab = true, fling = true, jail = true, prize = true, afk = true, pads = false, aura = false, blocks = false, rainbow = false, pets = false }
 local FILE = "GlassPath.json"
 pcall(function()
 	for k, v in Http:JSONDecode(readfile(FILE)) do
-		if on[k] ~= nil and k ~= "farm" and k ~= "blocks" and k ~= "rainbow" then on[k] = v == true end
+		if on[k] ~= nil and k ~= "farm" and k ~= "blocks" and k ~= "rainbow" and k ~= "pets" then on[k] = v == true end
 	end
 end)
 local function active(key) return on[key] or on.farm end
@@ -102,8 +102,13 @@ local function escapeGrab()
 	end
 end
 
-local shift, real = Vector3.new(0, 9, 0), nil
+local shift, real, claw = Vector3.new(0, 9, 0), nil, nil
 local function settle()
+	if claw and claw.home and claw.root.Parent then
+		real = nil
+		claw.root.CFrame = claw.home
+		return
+	end
 	local spot = real
 	real = nil
 	if spot then
@@ -371,6 +376,112 @@ local function auraStep()
 	end
 end
 
+local CLAW = CFrame.new(110.6, 14, 1637.5)
+local petNote, petUntil, petPlays, petMiss, muted = nil, 0, 0, 0, nil
+local function mute(yes)
+	local play = me.PlayerScripts:FindFirstChild("PetClawPlay")
+	if yes and play and not play.Disabled then
+		local ui = me.PlayerGui:FindFirstChild("PetClawGui")
+		if ui and ui.Enabled then return false end
+		muted = play
+		play.Disabled = true
+	elseif not yes and muted then
+		local area = game:GetService("ReplicatedStorage"):FindFirstChild("PetsAreaRef")
+		local pit = area and area.Value and area.Value:FindFirstChild("Pit")
+		if pit then pit:Destroy() end
+		muted.Disabled = false
+		muted = nil
+	end
+	return true
+end
+local function clawHold()
+	local root = claw.root
+	if claw.home then return end
+	if root.Anchored then claw.home = claw.last return end
+	if not claw.last or (root.Position - claw.last.Position).Magnitude < 40 then
+		claw.last, claw.vel = root.CFrame, root.AssemblyLinearVelocity
+	end
+	fake(root, CLAW)
+end
+local function wear(want)
+	local act = Events.PetsAction
+	local function list()
+		local t = {}
+		for name in (me:GetAttribute("PetEquipped") or ""):gmatch("[^,]+") do t[name] = true end
+		return t
+	end
+	local keep = {}
+	for name in want:gmatch("[^,]+") do keep[name] = true end
+	for name in list() do if not keep[name] then act:InvokeServer("Unequip", name) end end
+	local worn = list()
+	for name in keep do if not worn[name] then act:InvokeServer("Equip", name) end end
+end
+local function petStep()
+	local cfg = require(game:GetService("ReplicatedStorage").Modules.PetsConfig)
+	local own, have, total = {}, 0, 0
+	for name in (me:GetAttribute("PetsOwned") or ""):gmatch("[^,]+") do own[name] = true end
+	for name in cfg.PETS do
+		total += 1
+		if own[name] then have += 1 end
+	end
+	if have >= total then return "All " .. total .. " pets owned" end
+	if not me:GetAttribute("PetClawUnlocked") then return "Pet claw is still locked" end
+	if petPlays >= 150 then return "Stopped after 150 claw plays" end
+	if petMiss >= 5 then return "Pet claw is not answering" end
+	petNote = "Pets " .. have .. " of " .. total
+	if (me:GetAttribute("ClawPlays") or 0) < 1 and me.leaderstats.Money.Value < cfg.playCost(me) then
+		petNote = "Waiting for cash"
+		task.wait(1)
+		return
+	end
+	local c, hum, root = body()
+	local now = os.clock()
+	local soon = on.farm and (me:GetAttribute("EndChestReadyAt") or 0) - workspace:GetServerTimeNow() < 3
+	if not c or hum.SeatPart or root.Anchored or c:GetAttribute("GrabbedBy") ~= nil or began or soon or now - wonAt < 4 or now - padAt < 4 or now < holdTo or jailed() then task.wait(0.2) return end
+	local machine = game:GetService("ReplicatedStorage").PetsAreaRef.Value.Machine
+	local best, x, z = -1, nil, nil
+	for key in (machine:GetAttribute("PitLayout") or ""):gmatch("[^;]+") do
+		local name, px, pz = key:match("([^,]+),([^,]+),([^,]+)")
+		local pet = name and not own[name] and cfg.PETS[name]
+		local chance = pet and cfg.CATCH_CHANCE[pet.rarity] or -1
+		if chance > best then best, x, z = chance, tonumber(px), tonumber(pz) end
+	end
+	if not x or not mute(true) then task.wait(1) return end
+
+	local state, started, worn = { root = root }, false, me:GetAttribute("PetEquipped") or ""
+	local link = Events.PetClaw.OnClientEvent:Connect(function(kind) if kind == "Start" then started = true end end)
+	claw = state
+	local ok, err = pcall(function()
+		task.wait(0.35)
+		fireproximityprompt(machine.ClawPrompt2.ClawPrompt)
+		local limit = os.clock() + 2.5
+		repeat task.wait() until started or os.clock() > limit or not root.Parent
+		if not started then petMiss += 1 return end
+		petMiss = 0
+		petPlays += 1
+		state.home = state.home or state.last
+		Events.PetClawDrop:InvokeServer(x, z)
+	end)
+	link:Disconnect()
+	if started then
+		Events.PetClaw:FireServer("Done")
+		local limit = os.clock() + 3
+		task.wait(0.1)
+		while root.Parent and root.Anchored and os.clock() < limit do task.wait() end
+		task.wait(0.2)
+	end
+	claw = nil
+	if state.home and root.Parent then
+		send(root, state.home, state.vel)
+		local hold = root:FindFirstChild("FlightHold")
+		if hold and hold:IsA("BodyPosition") then hold.Position = state.home.Position end
+	end
+	calm = os.clock() + 1.2
+	if worn ~= "" and (me:GetAttribute("PetEquipped") or "") ~= worn then wear(worn) end
+	if not ok then error(err, 0) end
+	task.wait(0.4)
+end
+
 local BLOCKS = {
 	blocks = { crate = "Cash Crate", pack = 9000, limit = 50000 },
 	rainbow = { crate = "Pro Crate", pack = 90000, limit = 300000 },
@@ -481,7 +592,8 @@ end)
 local draws = {}
 local function refresh()
 	scan()
-	if auraNote and (on.aura or os.clock() < auraUntil) then status.Text = auraNote
+	if petNote and (on.pets or os.clock() < petUntil) then status.Text = petNote
+	elseif auraNote and (on.aura or os.clock() < auraUntil) then status.Text = auraNote
 	elseif blockNote and os.clock() - blockAt < 15 and not (on.blocks or on.rainbow) then status.Text = blockNote
 	elseif on.farm then status.Text = (note or "Farming") .. "  ·  " .. money((me:GetAttribute("MoneyEarnedTotal") or 0) - cash0) .. " earned"
 	elseif on.blocks or on.rainbow then status.Text = "Blocks  ·  " .. money(blockWon - blockSpent) .. " profit"
@@ -506,6 +618,7 @@ local function set(key, value)
 		if on[other] then on[other] = false draws[other](0.15) end
 	end
 	if key == "aura" and value then auraNote, auraUntil, auraDry, rolledAt = nil, 0, 0, os.clock() end
+	if key == "pets" and value then petNote, petUntil, petPlays, petMiss = nil, 0, 0, 0 end
 	draws[key](0.15)
 	save()
 	refresh()
@@ -541,6 +654,7 @@ switch("Obby pads", "pads", 1, 4)
 switch("Auto aura", "aura", 0, 5)
 switch("Money blocks", "blocks", 1, 5)
 switch("Rainbow blocks", "rainbow", 0, 6)
+switch("Auto pets", "pets", 1, 6)
 
 local fails = {}
 local function try(name, f)
@@ -559,6 +673,7 @@ links[#links + 1] = Run.Stepped:Connect(function()
 end)
 links[#links + 1] = Run.Heartbeat:Connect(function()
 	settle()
+	if claw then try("claw", clawHold) return end
 	try("guard", guard)
 	if active("grab") then try("grab", escapeGrab) end
 	if active("jail") and try("jail", leaveJail) then try("lock", pickLock) end
@@ -594,6 +709,7 @@ local function stop()
 	for _, l in links do l:Disconnect() end
 	pcall(function() Run:UnbindFromRenderStep(STEP) end)
 	pcall(settle)
+	pcall(mute, false)
 	pcall(setRope, false)
 	folder:Destroy()
 	gui:Destroy()
@@ -669,4 +785,24 @@ task.spawn(function()
 			task.wait()
 		else task.wait(0.2) end
 	end
+end)
+
+links[#links + 1] = Events.PetClaw.OnClientEvent:Connect(function(kind)
+	if kind == "Start" and muted and not claw then Events.PetClaw:FireServer("Done") end
+end)
+task.spawn(function()
+	while alive do
+		if on.pets then
+			local done = try("pets", petStep)
+			if done then
+				petNote, petUntil = done, os.clock() + 10
+				set("pets", false)
+			elseif fails.pets then task.wait(1) end
+			task.wait()
+		else
+			if muted then try("mute", function() mute(false) end) end
+			task.wait(0.2)
+		end
+	end
+	pcall(mute, false)
 end)
