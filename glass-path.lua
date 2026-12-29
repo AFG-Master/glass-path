@@ -396,8 +396,21 @@ local function mute(yes)
 end
 local function clawHold()
 	local root = claw.root
-	if claw.home then return end
-	if root.Anchored then claw.home = claw.last return end
+	local now = os.clock()
+	local dt = math.min(now - (claw.at or now), 0.1)
+	claw.at = now
+	if root.Anchored and not claw.home then claw.home = claw.last end
+	if claw.home then
+		local c, hum = body()
+		if not c then return end
+		local step = (flying(c) and claw.vel or hum.MoveDirection * hum.WalkSpeed) * dt
+		if step.Magnitude < 0.001 then return end
+		local rules = RaycastParams.new()
+		rules.FilterDescendantsInstances = { c }
+		rules.RespectCanCollide = true
+		if not workspace:Raycast(claw.home.Position, step.Unit * (step.Magnitude + 1.5), rules) then claw.home += step end
+		return
+	end
 	if not claw.last or (root.Position - claw.last.Position).Magnitude < 40 then
 		claw.last, claw.vel = root.CFrame, root.AssemblyLinearVelocity
 	end
@@ -466,9 +479,9 @@ local function petStep()
 	if started then
 		Events.PetClaw:FireServer("Done")
 		local limit = os.clock() + 3
-		task.wait(0.1)
+		while root.Parent and not root.Anchored and os.clock() < limit - 2.8 do task.wait() end
 		while root.Parent and root.Anchored and os.clock() < limit do task.wait() end
-		task.wait(0.2)
+		task.wait(0.05)
 	end
 	claw = nil
 	if state.home and root.Parent then
